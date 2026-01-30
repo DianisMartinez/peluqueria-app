@@ -10,19 +10,28 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
-// conexión a postgres
+// ===============================
+// CONEXIÓN A POSTGRES (NEON)
+// ===============================
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
+  ssl: { rejectUnauthorized: false }, // 🔑 clave para Neon + Render
 });
 
-// Ruta raíz (para que al abrir localhost:3001 se vea algo)
+// ===============================
+// RUTA RAÍZ
+// ===============================
 app.get("/", (req, res) => {
   res
     .type("text")
-    .send("✅ Backend OK. Prueba: /api/health, /api/clients, /api/services?identificador=...");
+    .send(
+      "✅ Backend OK. Prueba: /api/health, /api/clients, /api/services?identificador=..."
+    );
 });
 
-// health + prueba DB
+// ===============================
+// HEALTH CHECK + DB
+// ===============================
 app.get("/api/health", async (req, res) => {
   try {
     const result = await pool.query("SELECT NOW() as now;");
@@ -33,11 +42,17 @@ app.get("/api/health", async (req, res) => {
   }
 });
 
-// obtener todas las clientas
+// ===============================
+// CLIENTAS
+// ===============================
 app.get("/api/clients", async (req, res) => {
   try {
     const result = await pool.query(
-      "SELECT id, nombre, rut, telefono, correo, codigo_cliente FROM public.clients ORDER BY id DESC"
+      `
+      SELECT id, nombre, rut, telefono, correo, codigo_cliente
+      FROM public.clients
+      ORDER BY id DESC
+      `
     );
     res.json(result.rows);
   } catch (error) {
@@ -46,7 +61,6 @@ app.get("/api/clients", async (req, res) => {
   }
 });
 
-// crear clienta nueva
 app.post("/api/clients", async (req, res) => {
   const { nombre, rut, telefono, correo, codigo_cliente } = req.body;
 
@@ -56,9 +70,11 @@ app.post("/api/clients", async (req, res) => {
 
   try {
     const result = await pool.query(
-      `INSERT INTO public.clients (nombre, rut, telefono, correo, codigo_cliente)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING id, nombre, rut, telefono, correo, codigo_cliente`,
+      `
+      INSERT INTO public.clients (nombre, rut, telefono, correo, codigo_cliente)
+      VALUES ($1, $2, $3, $4, $5)
+      RETURNING id, nombre, rut, telefono, correo, codigo_cliente
+      `,
       [
         String(nombre).trim(),
         rut ? String(rut).trim() : null,
@@ -75,7 +91,42 @@ app.post("/api/clients", async (req, res) => {
   }
 });
 
-// ✅ obtener servicios por identificador (RUT o SINRUT)
+// ===============================
+// ELIMINAR CLIENTA (ADMIN)
+// ===============================
+app.delete("/api/clients/:id", async (req, res) => {
+  const id = Number(req.params.id);
+
+  if (!Number.isInteger(id)) {
+    return res.status(400).json({ error: "ID inválido" });
+  }
+
+  try {
+    const result = await pool.query(
+      "DELETE FROM public.clients WHERE id = $1 RETURNING id",
+      [id]
+    );
+
+    if (result.rowCount === 0) {
+      return res.status(404).json({ error: "Clienta no encontrada" });
+    }
+
+    res.json({ ok: true });
+  } catch (error) {
+    if (error?.code === "23503") {
+      return res
+        .status(409)
+        .json({ error: "No se puede eliminar: tiene servicios asociados" });
+    }
+
+    console.error(error);
+    res.status(500).json({ error: "No se pudo eliminar" });
+  }
+});
+
+// ===============================
+// SERVICIOS
+// ===============================
 app.get("/api/services", async (req, res) => {
   const { identificador } = req.query;
 
@@ -101,7 +152,6 @@ app.get("/api/services", async (req, res) => {
   }
 });
 
-// ✅ crear servicio nuevo (lo guarda en services_import)
 app.post("/api/services", async (req, res) => {
   const { identificador, servicio, valor, fecha } = req.body;
 
@@ -133,39 +183,10 @@ app.post("/api/services", async (req, res) => {
   }
 });
 
-// ✅ al final: arrancar servidor
+// ===============================
+// ARRANCAR SERVIDOR (SIEMPRE AL FINAL)
+// ===============================
 const PORT = process.env.PORT || 3001;
 app.listen(PORT, () => {
-  console.log(`✅ Backend corriendo en http://localhost:${PORT}`);
-});
-// ✅ eliminar clienta por id (para botón "Eliminar" en /admin)
-app.delete("/api/clients/:id", async (req, res) => {
-  const id = Number(req.params.id);
-
-  if (!Number.isInteger(id)) {
-    return res.status(400).json({ error: "ID inválido" });
-  }
-
-  try {
-    const result = await pool.query(
-      "DELETE FROM public.clients WHERE id = $1 RETURNING id",
-      [id]
-    );
-
-    if (result.rowCount === 0) {
-      return res.status(404).json({ error: "Clienta no encontrada" });
-    }
-
-    return res.json({ ok: true });
-  } catch (error) {
-    // 23503 = foreign_key_violation (tiene cosas asociadas)
-    if (error?.code === "23503") {
-      return res
-        .status(409)
-        .json({ error: "No se puede eliminar: tiene servicios asociados" });
-    }
-
-    console.error(error);
-    return res.status(500).json({ error: "No se pudo eliminar" });
-  }
+  console.log(`✅ Backend corriendo en puerto ${PORT}`);
 });
