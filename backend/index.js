@@ -7,20 +7,25 @@ dotenv.config();
 const { Pool } = pkg;
 
 const app = express();
-app.use(cors());
+
+// ✅ CORS (por si luego conectas Vercel)
+app.use(
+  cors({
+    origin: "*",
+    methods: ["GET", "POST", "DELETE", "PUT", "PATCH", "OPTIONS"],
+    allowedHeaders: ["Content-Type"],
+  })
+);
+
 app.use(express.json());
 
-// ===============================
-// CONEXIÓN A POSTGRES (NEON)
-// ===============================
+// ✅ Conexión a Postgres (Neon requiere SSL)
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: { rejectUnauthorized: false }, // 🔑 clave para Neon + Render
+  ssl: { rejectUnauthorized: false }, // 👈 CLAVE para Neon/Render
 });
 
-// ===============================
-// RUTA RAÍZ
-// ===============================
+// ✅ Ruta raíz
 app.get("/", (req, res) => {
   res
     .type("text")
@@ -29,30 +34,22 @@ app.get("/", (req, res) => {
     );
 });
 
-// ===============================
-// HEALTH CHECK + DB
-// ===============================
+// ✅ Health + prueba DB
 app.get("/api/health", async (req, res) => {
   try {
     const result = await pool.query("SELECT NOW() as now;");
     res.json({ ok: true, db_time: result.rows[0].now });
   } catch (error) {
-    console.error(error);
+    console.error("DB ERROR:", error);
     res.status(500).json({ ok: false, error: "No pude conectar a la DB" });
   }
 });
 
-// ===============================
-// CLIENTAS
-// ===============================
+// ✅ Obtener clientas
 app.get("/api/clients", async (req, res) => {
   try {
     const result = await pool.query(
-      `
-      SELECT id, nombre, rut, telefono, correo, codigo_cliente
-      FROM public.clients
-      ORDER BY id DESC
-      `
+      "SELECT id, nombre, rut, telefono, correo, codigo_cliente FROM public.clients ORDER BY id DESC"
     );
     res.json(result.rows);
   } catch (error) {
@@ -61,6 +58,7 @@ app.get("/api/clients", async (req, res) => {
   }
 });
 
+// ✅ Crear clienta
 app.post("/api/clients", async (req, res) => {
   const { nombre, rut, telefono, correo, codigo_cliente } = req.body;
 
@@ -70,11 +68,9 @@ app.post("/api/clients", async (req, res) => {
 
   try {
     const result = await pool.query(
-      `
-      INSERT INTO public.clients (nombre, rut, telefono, correo, codigo_cliente)
-      VALUES ($1, $2, $3, $4, $5)
-      RETURNING id, nombre, rut, telefono, correo, codigo_cliente
-      `,
+      `INSERT INTO public.clients (nombre, rut, telefono, correo, codigo_cliente)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING id, nombre, rut, telefono, correo, codigo_cliente`,
       [
         String(nombre).trim(),
         rut ? String(rut).trim() : null,
@@ -91,9 +87,65 @@ app.post("/api/clients", async (req, res) => {
   }
 });
 
-// ===============================
-// ELIMINAR CLIENTA (ADMIN)
-// ===============================
+// ✅ Servicios por identificador (RUT o SINRUT)
+app.get("/api/services", async (req, res) => {
+  const { identificador } = req.query;
+
+  if (!identificador) {
+    return res.status(400).json({ error: "Falta identificador" });
+  }
+
+  try {
+    const result = await pool.query(
+      `
+      SELECT id, identificador, servicio, valor, fecha
+      FROM public.services_import
+      WHERE identificador = $1
+      ORDER BY fecha DESC
+      `,
+      [String(identificador).trim()]
+    );
+
+    res.json(result.rows);
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: "Error buscando servicios" });
+  }
+});
+
+// ✅ Crear servicio nuevo
+app.post("/api/services", async (req, res) => {
+  const { identificador, servicio, valor, fecha } = req.body;
+
+  if (!identificador || !servicio || valor === undefined) {
+    return res
+      .status(400)
+      .json({ error: "Faltan campos (identificador, servicio, valor)" });
+  }
+
+  try {
+    const result = await pool.query(
+      `
+      INSERT INTO public.services_import (identificador, servicio, valor, fecha)
+      VALUES ($1, $2, $3, COALESCE($4, CURRENT_DATE))
+      RETURNING id, identificador, servicio, valor, fecha
+      `,
+      [
+        String(identificador).trim(),
+        String(servicio).trim(),
+        Number(valor),
+        fecha ? String(fecha).slice(0, 10) : null,
+      ]
+    );
+
+    res.status(201).json(result.rows[0]);
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: "Error registrando servicio" });
+  }
+});
+
+// ✅ Eliminar clienta por id
 app.delete("/api/clients/:id", async (req, res) => {
   const id = Number(req.params.id);
 
@@ -111,7 +163,7 @@ app.delete("/api/clients/:id", async (req, res) => {
       return res.status(404).json({ error: "Clienta no encontrada" });
     }
 
-    res.json({ ok: true });
+    return res.json({ ok: true });
   } catch (error) {
     if (error?.code === "23503") {
       return res
@@ -120,72 +172,11 @@ app.delete("/api/clients/:id", async (req, res) => {
     }
 
     console.error(error);
-    res.status(500).json({ error: "No se pudo eliminar" });
+    return res.status(500).json({ error: "No se pudo eliminar" });
   }
 });
 
-// ===============================
-// SERVICIOS
-// ===============================
-app.get("/api/services", async (req, res) => {
-  const { identificador } = req.query;
-
-  if (!identificador) {
-    return res.status(400).json({ error: "Falta identificador" });
-  }
-
-  try {
-    const result = await pool.query(
-      `
-      SELECT identificador, servicio, valor, fecha
-      FROM public.services_import
-      WHERE identificador = $1
-      ORDER BY fecha DESC
-      `,
-      [String(identificador).trim()]
-    );
-
-    res.json(result.rows);
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: "Error buscando servicios" });
-  }
-});
-
-app.post("/api/services", async (req, res) => {
-  const { identificador, servicio, valor, fecha } = req.body;
-
-  if (!identificador || !servicio || !valor) {
-    return res
-      .status(400)
-      .json({ error: "Faltan campos (identificador, servicio, valor)" });
-  }
-
-  try {
-    const result = await pool.query(
-      `
-      INSERT INTO public.services_import (identificador, servicio, valor, fecha)
-      VALUES ($1, $2, $3, COALESCE($4, CURRENT_DATE))
-      RETURNING identificador, servicio, valor, fecha
-      `,
-      [
-        String(identificador).trim(),
-        String(servicio).trim(),
-        Number(valor),
-        fecha ? String(fecha).slice(0, 10) : null,
-      ]
-    );
-
-    res.status(201).json(result.rows[0]);
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: "Error registrando servicio" });
-  }
-});
-
-// ===============================
-// ARRANCAR SERVIDOR (SIEMPRE AL FINAL)
-// ===============================
+// ✅ Arrancar servidor
 const PORT = process.env.PORT || 3001;
 app.listen(PORT, () => {
   console.log(`✅ Backend corriendo en puerto ${PORT}`);
